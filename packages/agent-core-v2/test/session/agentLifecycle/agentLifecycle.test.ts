@@ -653,6 +653,7 @@ describe('AgentLifecycleService', () => {
     ix.stub(IAgentFullCompactionService, {
       _serviceBrand: undefined,
       compacting: null,
+      cancel: () => false,
     } as unknown as IAgentFullCompactionService);
     ix.fiberHost.addCollectionRecord(
       ScopeUnits(LifecycleScope.Agent),
@@ -1069,6 +1070,10 @@ describe('AgentLifecycleService', () => {
         promise,
         trigger: 'manual',
         tokenCount: 100,
+      },
+      cancel: () => {
+        abortController.abort();
+        return true;
       },
     } as unknown as IAgentFullCompactionService);
     const svc = ix.get(IAgentLifecycleService);

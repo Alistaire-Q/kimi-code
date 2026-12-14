@@ -59,6 +59,7 @@ import { IEventBus, ISessionEventBus } from '#/app/event/eventBus';
 import { EventBusService } from '#/app/event/eventBusService';
 import { IBashParserService } from '#/app/bashParser/bashParser';
 import { BashParserService } from '#/app/bashParser/bashParserService';
+import { IBootstrapService } from '#/app/bootstrap/bootstrap';
 import { IConfigService } from '#/app/config/config';
 import { IFeatureManager } from '#/app/feature/featureManager';
 import { IFlagService } from '#/app/flag/flag';
@@ -81,6 +82,7 @@ import { AGENT_WIRE_RECORD_KEY, type WireRecord } from '#/wire/record';
 import { stubToolExecutorEvents, type ToolExecutorEventStubs } from '../../agent/toolExecutor/stubs';
 import { executeTool } from '../../tools/fixtures/execute-tool';
 import { stubFlag } from '../../app/flag/stubs';
+import { stubBootstrap } from '../../app/bootstrap/stubs';
 import { stubLog } from '../../_base/log/stubs';
 import {
   appService,
@@ -3422,7 +3424,6 @@ describe('AgentTowerService', () => {
             consecutive: 0,
             limit: TOWER_AUTO_WAKE_LIMIT,
             paused: true,
-            pauseReason: 'overloaded',
             resumeAt: new Date(firstStartedAt + 60_000).toISOString(),
           });
 
@@ -3472,7 +3473,6 @@ describe('AgentTowerService', () => {
             consecutive: 0,
             limit: TOWER_AUTO_WAKE_LIMIT,
             paused: true,
-            pauseReason: 'overloaded',
             resumeAt: new Date(secondStartedAt + 120_000).toISOString(),
           });
         } finally {
@@ -3518,7 +3518,6 @@ describe('AgentTowerService', () => {
           consecutive: 0,
           limit: TOWER_AUTO_WAKE_LIMIT,
           paused: true,
-          pauseReason: 'quota_exhausted',
           resumeAt: new Date(failedAt + 900_000).toISOString(),
         });
 
@@ -3549,7 +3548,6 @@ describe('AgentTowerService', () => {
           consecutive: 0,
           limit: TOWER_AUTO_WAKE_LIMIT,
           paused: true,
-          pauseReason: 'quota_exhausted',
           resumeAt: new Date(failedAt + 3_605_000).toISOString(),
         });
       } finally {
@@ -3557,7 +3555,7 @@ describe('AgentTowerService', () => {
       }
     });
 
-    it('waits for a user message after user quota exhaustion when tower resume_after_quota is false', async () => {
+    it('waits for a user message after user quota exhaustion when KIMI_CODE_TOWER_RESUME_AFTER_QUOTA is 0', async () => {
       const repo = await mkdtemp(join(tmpdir(), 'tower-wake-quota-manual-'));
       try {
         await initGitRepo(repo);
@@ -3568,10 +3566,7 @@ describe('AgentTowerService', () => {
         await store.init('session-main');
         ix.stub(ISessionContext, { cwd: repo, sessionId: 'session-main' } as unknown as ISessionContext);
         ix.stub(IAgentLifecycleService, { handleOf: () => undefined } as unknown as IAgentLifecycleService);
-        ix.stub(IConfigService, {
-          get: (section: string) => (section === 'tower' ? { resumeAfterQuota: false } : undefined),
-          onDidChangeConfiguration: () => ({ dispose: () => {} }),
-        } as unknown as IConfigService);
+        ix.stub(IBootstrapService, stubBootstrap('/tmp/kimi-home', { KIMI_CODE_TOWER_RESUME_AFTER_QUOTA: '0' }));
         const tower = ix.get(IAgentTowerService);
         await tower.enter();
         await store.send('w1', { to: 'tower', subject: 'worker done', body: 'waiting for merge' });
@@ -3603,7 +3598,6 @@ describe('AgentTowerService', () => {
           consecutive: 0,
           limit: TOWER_AUTO_WAKE_LIMIT,
           paused: true,
-          pauseReason: 'quota_exhausted',
         });
 
         const internals = tower as unknown as { reconcileTick(): Promise<void> };
@@ -3639,7 +3633,7 @@ describe('AgentTowerService', () => {
       }
     });
 
-    it('still auto-resumes provider overload and non-quota 429 wakes when tower resume_after_quota is false', async () => {
+    it('still auto-resumes provider overload and non-quota 429 wakes when KIMI_CODE_TOWER_RESUME_AFTER_QUOTA is 0', async () => {
       const repo = await mkdtemp(join(tmpdir(), 'tower-wake-overload-no-quota-resume-'));
       try {
         await initGitRepo(repo);
@@ -3650,10 +3644,7 @@ describe('AgentTowerService', () => {
         await store.init('session-main');
         ix.stub(ISessionContext, { cwd: repo, sessionId: 'session-main' } as unknown as ISessionContext);
         ix.stub(IAgentLifecycleService, { handleOf: () => undefined } as unknown as IAgentLifecycleService);
-        ix.stub(IConfigService, {
-          get: (section: string) => (section === 'tower' ? { resumeAfterQuota: false } : undefined),
-          onDidChangeConfiguration: () => ({ dispose: () => {} }),
-        } as unknown as IConfigService);
+        ix.stub(IBootstrapService, stubBootstrap('/tmp/kimi-home', { KIMI_CODE_TOWER_RESUME_AFTER_QUOTA: '0' }));
         const tower = ix.get(IAgentTowerService);
         await tower.enter();
         await store.send('w1', { to: 'tower', subject: 'worker done', body: 'waiting for merge' });
@@ -3681,8 +3672,7 @@ describe('AgentTowerService', () => {
               consecutive: 0,
               limit: TOWER_AUTO_WAKE_LIMIT,
               paused: true,
-              pauseReason: 'overloaded',
-              resumeAt: new Date(startedAt + 60_000 * (index + 1)).toISOString(),
+                resumeAt: new Date(startedAt + 60_000 * (index + 1)).toISOString(),
             });
 
             await internals.reconcileTick();
@@ -3753,7 +3743,7 @@ describe('AgentTowerService', () => {
         }));
         await Promise.resolve();
         expect(loop.queue.hasPendingRequests()).toBe(false);
-        expect(tower.autoWakeState()).toMatchObject({ paused: true, pauseReason: 'overloaded' });
+        expect(tower.autoWakeState()).toMatchObject({ paused: true, resumeAt: expect.any(String) });
 
         const internals = tower as unknown as { reconcileTick(): Promise<void> };
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -3838,7 +3828,6 @@ describe('AgentTowerService', () => {
               consecutive: 0,
               limit: TOWER_AUTO_WAKE_LIMIT,
               paused: true,
-              pauseReason: 'overloaded',
               resumeAt: expect.any(String),
             });
             expect(Date.parse(paused.resumeAt!)).toBeGreaterThanOrEqual(failedAt + 125_000);
@@ -3887,13 +3876,14 @@ describe('AgentTowerService', () => {
       }
     });
 
-    it('holds an unread inbox wake on structured quota exhaustion when resume_after_quota is false until the user replies', async (context) => {
+    it('holds an unread inbox wake on structured quota exhaustion when KIMI_CODE_TOWER_RESUME_AFTER_QUOTA is 0 until the user replies', async (context) => {
       const repo = await mkdtemp(join(tmpdir(), 'tower-wake-engine-quota-manual-'));
       try {
         await initGitRepo(repo);
         await writeFile(join(repo, 'README.md'), '# fixture\n');
         await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
         await execFileAsync('git', ['commit', '-m', 'initial'], { cwd: repo });
+        vi.stubEnv('KIMI_CODE_TOWER_RESUME_AFTER_QUOTA', '0');
         const fixtures = testkitAgentFixtures(
           appService(IFlagService, stubFlag((id) => id === TOWER_FLAG_ID)),
           {
@@ -3901,7 +3891,6 @@ describe('AgentTowerService', () => {
             initialConfig: {
               providers: {},
               loopControl: { maxAttemptsPerStep: 1 },
-              tower: { resumeAfterQuota: false },
             },
           },
         );
@@ -3961,8 +3950,7 @@ describe('AgentTowerService', () => {
               consecutive: 0,
               limit: TOWER_AUTO_WAKE_LIMIT,
               paused: true,
-              pauseReason: 'quota_exhausted',
-            });
+                });
             expect(fakeModel.requests('main')).toHaveLength(2);
 
             const internals = tower as unknown as { reconcileTick(): Promise<void> };

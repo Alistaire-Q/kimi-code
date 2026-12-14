@@ -1564,6 +1564,52 @@ describe('WorkspaceFsService.suggest', () => {
     expect(hidden.items.map((i) => i.path)).not.toContain('.hidden.ts');
   });
 
+  it('lists every root entry for an empty query without routing through fd', async () => {
+    const longName = 'a-very-long-file-name-that-is-longer-than-all-the-others.txt';
+    const files: Record<string, string> = { [longName]: '', 'nested/deep.ts': '' };
+    for (let index = 0; index < 22; index++) files[`file-${index}.txt`] = '';
+    const captured: string[][] = [];
+    const fs = makeSession(files, fdLinesHandler([], captured));
+    Object.defineProperty(fs, 'fdResolution', { value: { path: 'fd', source: 'system-path' } });
+
+    const result = await fs.suggest({
+      query: '',
+      limit: 50,
+      follow_gitignore: false,
+      show_hidden: false,
+    });
+
+    const paths = result.items.map((item) => item.path);
+    expect(paths).toHaveLength(24);
+    expect(paths).toContain(longName);
+    expect(paths).toContain('nested');
+    expect(paths).not.toContain('nested/deep.ts');
+    expect(result.truncated).toBe(false);
+    expect(captured).toHaveLength(0);
+  });
+
+  it('streams the root listing for an empty query without routing through fd', async () => {
+    const captured: string[][] = [];
+    const fs = makeSession({ 'alpha.ts': '', 'beta.ts': '' }, fdLinesHandler([], captured));
+    Object.defineProperty(fs, 'fdResolution', { value: { path: 'fd', source: 'system-path' } });
+
+    const phases: string[] = [];
+    let paths: string[] = [];
+    for await (const event of fs.suggestStream!({
+      query: '',
+      limit: 50,
+      follow_gitignore: false,
+      show_hidden: false,
+    })) {
+      phases.push(event.phase);
+      paths = event.response.items.map((item) => item.path);
+    }
+
+    expect(phases).toEqual(['final']);
+    expect(paths).toEqual(['alpha.ts', 'beta.ts']);
+    expect(captured).toHaveLength(0);
+  });
+
   it('skips the ignored supplement only when highest-quality matches already fill the cap', async () => {
     const captured: string[][] = [];
     const fs = makeSession({}, rgLinesHandler(['a.ts', 'dir/a.ts'], captured));

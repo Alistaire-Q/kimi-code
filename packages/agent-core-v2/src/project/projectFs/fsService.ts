@@ -806,6 +806,12 @@ export class ProjectFsService implements IProjectFsService {
     try {
       const roots = await this.suggestRoots();
       if (roots.length === 0) return { items: [], truncated: false };
+      // An empty query is the `@` root listing. Reading the root directly keeps
+      // every top-level entry visible instead of routing it through fd's capped
+      // and path-length-ordered recursive walk.
+      if (req.query === '') {
+        return await this.suggestTopLevel(req, roots, true);
+      }
       const fd = await this.resolveFd(signal);
       if (fd !== null) {
         const lease = this.resolver.acquire({ environmentId: this.environmentId }, ['process']);
@@ -831,9 +837,6 @@ export class ProjectFsService implements IProjectFsService {
         } finally {
           lease.dispose();
         }
-      }
-      if (req.query === '') {
-        return await this.suggestTopLevel(req, roots);
       }
       if (queryLower.includes('/') && pathSegments.length === 0) {
         return { items: [], truncated: false };
@@ -873,6 +876,10 @@ export class ProjectFsService implements IProjectFsService {
       const roots = await this.suggestRoots();
       if (roots.length === 0) {
         yield { phase: 'final', response: { items: [], truncated: false } };
+        return;
+      }
+      if (req.query === '') {
+        yield { phase: 'final', response: await this.suggestTopLevel(req, roots, true) };
         return;
       }
       const fd = await this.resolveFd(signal);

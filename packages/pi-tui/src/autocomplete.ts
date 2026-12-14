@@ -9,6 +9,11 @@ const PATH_DELIMITERS = new Set([" ", "\t", '"', "'", "="]);
 const tokenStartRegex = new RegExp(`${autocompleteBoundaryRegex.source}$`, "u");
 // Opening wrappers that may precede a path in prose, mapped to their closing counterpart.
 const PATH_WRAPPERS: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">", "`": "`" };
+const FUZZY_SUGGESTION_LIMIT = 20;
+const FUZZY_RECURSIVE_SCAN_LIMIT = 100;
+// Every direct child is kept for an empty query, so the top-level scan must not be
+// the thing that drops entries in large working directories.
+const FUZZY_BASE_DIR_SCAN_LIMIT = 1000;
 
 function toDisplayPath(value: string): string {
 	return value.replace(/\\/g, "/");
@@ -804,12 +809,13 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		baseDir: string,
 		query: string,
 		signal: AbortSignal,
+		maxResults = FUZZY_RECURSIVE_SCAN_LIMIT,
 	): Promise<Array<{ path: string; isDirectory: boolean }>> {
 		if (!this.fdPath || signal.aborted) {
 			return [];
 		}
 
-		return await walkDirectoryWithFd(baseDir, this.fdPath, query, 100, signal, 1, false, this.ignoreCase);
+		return await walkDirectoryWithFd(baseDir, this.fdPath, query, maxResults, signal, 1, false, this.ignoreCase);
 	}
 
 	// Fuzzy file search using fd (fast, respects .gitignore). Fans out across
@@ -826,6 +832,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 		try {
 			const scoped = this.resolveScopedFuzzyQuery(query);
+			// `@` and a scoped `@dir/` both list a directory without filtering it.
+			const isQueryEmpty = query.length === 0 || (scoped !== null && scoped.query.length === 0);
 
 			type RootTarget = {
 				baseDir: string;
@@ -896,12 +904,17 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 			const perRoot = await Promise.all(
 				targets.map(async (target) => {
-					const baseDirEntries = await this.getBaseDirSuggestions(target.baseDir, target.fdQuery, options.signal);
+					const baseDirEntries = await this.getBaseDirSuggestions(
+						target.baseDir,
+						target.fdQuery,
+						options.signal,
+						target.fdQuery ? FUZZY_RECURSIVE_SCAN_LIMIT : FUZZY_BASE_DIR_SCAN_LIMIT,
+					);
 					const recursiveEntries = await walkDirectoryWithFd(
 						target.baseDir,
 						fdPath,
 						target.fdQuery,
-						100,
+						FUZZY_RECURSIVE_SCAN_LIMIT,
 						options.signal,
 						undefined,
 						false,
@@ -930,6 +943,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 				score: number;
 				target: RootTarget;
 				absPath: string;
+				isDirectChild: boolean;
 			};
 			const bestByAbs = new Map<string, Scored>();
 			const collect = (groups: typeof perRoot, ignored: boolean) => {
@@ -938,11 +952,16 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 						const score = target.fdQuery ? this.scoreEntry(entry.path, target.fdQuery, entry.isDirectory) : 1;
 						if (score <= 0) continue;
 						const pathWithoutSlash = entry.isDirectory ? entry.path.slice(0, -1) : entry.path;
+						const isDirectChild = !pathWithoutSlash.includes("/");
 						const absPath = target.absolute
 							? toDisplayPath(join(target.displayBase, pathWithoutSlash))
 							: toDisplayPath(join(target.pathRoot, target.displayBase, pathWithoutSlash));
 						const existing = bestByAbs.get(absPath);
-						if (!existing || (existing.ignored === ignored && score > existing.score) || (existing.ignored && !ignored)) {
+						if (
+							!existing ||
+							(existing.ignored === ignored && score > existing.score) ||
+							(existing.ignored && !ignored)
+						) {
 							bestByAbs.set(absPath, {
 								path: entry.path,
 								isDirectory: entry.isDirectory,
@@ -950,6 +969,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 								score,
 								target,
 								absPath,
+								isDirectChild,
 							});
 						}
 					}
@@ -957,7 +977,10 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			};
 			collect(perRoot, false);
 			const highestScoreMatches = [...bestByAbs.values()].filter((item) => item.score >= 110).length;
-			const canSkipIgnored = bestByAbs.size >= 20 && highestScoreMatches >= 20;
+			const enoughOrdinaryMatches = isQueryEmpty
+				? bestByAbs.size >= FUZZY_SUGGESTION_LIMIT
+				: highestScoreMatches >= FUZZY_SUGGESTION_LIMIT;
+			const canSkipIgnored = bestByAbs.size >= FUZZY_SUGGESTION_LIMIT && enoughOrdinaryMatches;
 			if (this.includeGitignoredFiles && !canSkipIgnored && !options.signal.aborted) {
 				const ignoredPerRoot = await Promise.all(
 					targets.map(async (target) => {
@@ -965,7 +988,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 							target.baseDir,
 							fdPath,
 							target.fdQuery,
-							100,
+							FUZZY_RECURSIVE_SCAN_LIMIT,
 							options.signal,
 							undefined,
 							true,
@@ -982,6 +1005,17 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 			const scored = [...bestByAbs.values()];
 			scored.sort((a, b) => {
+				if (isQueryEmpty) {
+					// Every entry scores the same without a query, so ordering by path
+					// length used to hide the longest direct children behind the cap.
+					// Keep direct children first in a stable, alphabetical order instead.
+					if (a.ignored !== b.ignored) return Number(a.ignored) - Number(b.ignored);
+					if (a.isDirectChild !== b.isDirectChild) return Number(b.isDirectChild) - Number(a.isDirectChild);
+					if (a.isDirectory !== b.isDirectory) return Number(b.isDirectory) - Number(a.isDirectory);
+					const pathDiff = a.path.localeCompare(b.path);
+					return pathDiff !== 0 ? pathDiff : a.absPath.localeCompare(b.absPath);
+				}
+
 				const scoreDiff = b.score - a.score;
 				if (scoreDiff !== 0) return scoreDiff;
 				if (a.ignored !== b.ignored) return Number(a.ignored) - Number(b.ignored);
@@ -996,7 +1030,11 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 				return a.path.localeCompare(b.path);
 			});
-			const topEntries = scored.slice(0, 20);
+			// Without a query, never let the cap hide a direct child of the searched
+			// directory; only the recursive matches share the fixed suggestion budget.
+			const topEntries = isQueryEmpty
+				? scored.filter((item, index) => index < FUZZY_SUGGESTION_LIMIT || item.isDirectChild)
+				: scored.slice(0, FUZZY_SUGGESTION_LIMIT);
 
 			const suggestions: AutocompleteItem[] = [];
 			for (const item of topEntries) {

@@ -471,7 +471,9 @@ describe("CombinedAutocompleteProvider", () => {
 			assert.strictEqual(overlapCount, 1);
 		});
 
-		test("does not let ignored matches displace a full ordinary result cap across roots", async () => {
+		test("keeps every ordinary direct child across roots and leaves ignored matches out", async () => {
+			assert.strictEqual(spawnSync("git", ["init", "--quiet"], { cwd: baseDir }).status, 0);
+			assert.strictEqual(spawnSync("git", ["init", "--quiet"], { cwd: outsideDir }).status, 0);
 			const cwdFiles: Record<string, string> = { ".gitignore": "f-ignored.ts\n", "f-ignored.ts": "ignored" };
 			for (let i = 0; i < 15; i++) cwdFiles[`f${i}.ts`] = "export {};";
 			setupFolder(baseDir, { files: cwdFiles });
@@ -485,9 +487,54 @@ describe("CombinedAutocompleteProvider", () => {
 			const result = await getSuggestions(provider, ["@"], 0, 1);
 
 			const values = result?.items.map((item) => item.value) ?? [];
-			assert.strictEqual(values.length, 20);
+			assert.strictEqual(values.length, 32);
+			for (let i = 0; i < 15; i++) {
+				assert.ok(values.includes(`@f${i}.ts`), `missing f${i}.ts`);
+				assert.ok(values.includes(`@${join(outsideDir, `g${i}.ts`).replace(/\\/g, "/")}`), `missing g${i}.ts`);
+			}
 			assert.ok(!values.includes("@f-ignored.ts"));
 			assert.ok(!values.includes(`@${join(outsideDir, "g-ignored.ts").replace(/\\/g, "/")}`));
+		});
+
+		test("lists every direct child for an empty @ query regardless of name length", async () => {
+			const longName = "a-very-long-file-name-that-is-longer-than-all-the-others.txt";
+			const files: Record<string, string> = { [longName]: "x" };
+			for (let i = 0; i < 22; i++) files[`file-${i}.txt`] = "x";
+			setupFolder(baseDir, { files });
+
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const result = await getSuggestions(provider, ["@"], 0, 1);
+
+			const values = result?.items.map((item) => item.value) ?? [];
+			assert.strictEqual(values.length, 23);
+			assert.ok(values.includes(`@${longName}`));
+			assert.deepStrictEqual(
+				values,
+				[`@${longName}`, ...Object.keys(files).filter((name) => name !== longName).map((name) => `@${name}`)].sort(
+					(a, b) => a.localeCompare(b),
+				),
+			);
+		});
+
+		test("caps recursive @ matches while keeping every direct child for an empty query", async () => {
+			const nestedFiles: Record<string, string> = {};
+			for (let i = 0; i < 25; i++) {
+				nestedFiles[`nested/deep-${String(i).padStart(2, "0")}.ts`] = "export {};";
+			}
+			setupFolder(baseDir, {
+				files: { "root-a.ts": "export {};", "root-b.ts": "export {};", ...nestedFiles },
+			});
+
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const result = await getSuggestions(provider, ["@"], 0, 1);
+
+			const values = result?.items.map((item) => item.value) ?? [];
+			assert.strictEqual(values.length, 20);
+			assert.ok(values.includes("@root-a.ts"));
+			assert.ok(values.includes("@root-b.ts"));
+			assert.ok(values.includes("@nested/"));
+			assert.ok(values.includes("@nested/deep-00.ts"));
+			assert.ok(!values.includes("@nested/deep-24.ts"));
 		});
 
 		test("falls back to full-path per root when another root has the scoped directory", async () => {

@@ -21,7 +21,7 @@ import { IEventBus, ISessionEventBus } from '#/app/event/eventBus';
 import { EventBusService } from '#/app/event/eventBusService';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
 import { TOWER_TOOL_CONTRIBUTIONS } from '#/features/tower/towerFeature';
-import { IAgentTowerService, type TowerAutoWakeState } from '#/features/tower/tower';
+import { IAgentTowerService } from '#/features/tower/tower';
 import { ITowerRateLimitService } from '#/features/tower/towerRateLimit';
 import {
   STATE_FILE,
@@ -72,7 +72,6 @@ let repo: string;
 let disposables: DisposableStore;
 let ix: TestInstantiationService;
 let towerActive: boolean;
-let towerAutoWakes: TowerAutoWakeState;
 let currentAgentId: string;
 let currentSessionId: string;
 let liveSessionIds: string[];
@@ -92,7 +91,6 @@ beforeEach(async () => {
   await commitFile(repo, 'README.md', '# fixture\n', 'initial');
 
   towerActive = false;
-  towerAutoWakes = { consecutive: 0, limit: 8, paused: false };
   currentAgentId = 'main';
   liveSessionIds = [];
   liveAgentTaskIds = [];
@@ -165,7 +163,7 @@ beforeEach(async () => {
         },
         isBranchLeased: () => false,
         withBranchLease: <T>(_branch: string, execute: () => Promise<T>) => execute(),
-        autoWakeState: () => towerAutoWakes,
+        autoWakeState: () => ({ consecutive: 0, limit: 8, paused: false }),
         noteProgress: () => {},
       });
       reg.defineInstance(ISessionManager, {
@@ -275,7 +273,6 @@ function readStatusSummary() {
     agentId: currentAgentId,
     toolExecutor: statusToolExecutor(),
     concurrency: () => ix.get(ITowerRateLimitService).snapshot(),
-    autoWakes: towerAutoWakes,
   });
 }
 
@@ -938,20 +935,6 @@ describe('tower status', () => {
       concurrency: { budget: 2, inflight: 0, blockedUntil: null },
       recentActivity: expect.arrayContaining([expect.stringContaining(' tower init')]),
     });
-  });
-
-  it('renders paused auto-wakes with a scheduled resume time or manual-resume hint in the status summary', async () => {
-    await initViaTool();
-
-    towerAutoWakes = { consecutive: 8, limit: 8, paused: true, resumeAt: '2026-12-14T12:00:00.000Z' };
-    expect(await readStatusSummary()).toContain(
-      'Auto-wake: paused — retries automatically around 2026-12-14T12:00:00.000Z; acknowledging or advancing missions or any user message resumes immediately',
-    );
-
-    towerAutoWakes = { consecutive: 0, limit: 8, paused: true };
-    expect(await readStatusSummary()).toContain(
-      'Auto-wake: paused — automatic resume is disabled (KIMI_CODE_TOWER_RESUME_AFTER_QUOTA=0); any user message resumes immediately',
-    );
   });
 
   it('shares one top-level state view across status and missions and separates unread from total inbox counts', async () => {
